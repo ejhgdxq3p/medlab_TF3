@@ -43,14 +43,6 @@ from torch.cuda import device_count
 from torch import GradScaler
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-# 添加wandb导入
-try:
-    import wandb
-    WANDB_AVAILABLE = True
-except ImportError:
-    WANDB_AVAILABLE = False
-    print("Warning: wandb not available. Install with: pip install wandb")
-
 from nnunetv2.configuration import ANISO_THRESHOLD, default_num_processes
 from nnunetv2.evaluation.evaluate_predictions import compute_metrics_on_folder
 from nnunetv2.inference.export_prediction import export_prediction_from_logits, resample_and_save
@@ -73,6 +65,12 @@ from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
 from nnunetv2.utilities.helpers import empty_cache, dummy_context
 from nnunetv2.utilities.label_handling.label_handling import convert_labelmap_to_one_hot, determine_num_input_channels
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+
+# optional Weights & Biases
+try:
+    import wandb as _wandb
+except Exception:
+    _wandb = None
 
 
 class nnUNetTrainer(object):
@@ -160,6 +158,31 @@ class nnUNetTrainer(object):
         self.current_epoch = 0
         self.enable_deep_supervision = True
 
+        # env overrides (minimal)
+        try:
+            if 'NNUNET_LR' in os.environ:
+                self.initial_lr = float(os.environ['NNUNET_LR'])
+        except Exception:
+            pass
+        try:
+            # support both NNUNET_WEIGHT_DECAY and NNUNET_WD
+            if 'NNUNET_WEIGHT_DECAY' in os.environ:
+                self.weight_decay = float(os.environ['NNUNET_WEIGHT_DECAY'])
+            elif 'NNUNET_WD' in os.environ:
+                self.weight_decay = float(os.environ['NNUNET_WD'])
+        except Exception:
+            pass
+        try:
+            if 'NNUNET_EPOCHS' in os.environ:
+                self.num_epochs = int(os.environ['NNUNET_EPOCHS'])
+        except Exception:
+            pass
+        try:
+            if 'NNUNET_SAVE_EVERY' in os.environ:
+                self.save_every = int(os.environ['NNUNET_SAVE_EVERY'])
+        except Exception:
+            pass
+
         ### Dealing with labels/regions
         self.label_manager = self.plans_manager.get_label_manager(dataset_json)
         # labels can either be a list of int (regular training) or a list of tuples of int (region-based training)
@@ -181,50 +204,18 @@ class nnUNetTrainer(object):
                               timestamp.second))
         self.logger = nnUNetLogger()
 
-        # 添加wandb初始化和配置
-        if WANDB_AVAILABLE:
-            # 创建更有意义的项目名称和运行名称
-            project_name = "nnunetv2"
-            run_name = f"{self.plans_manager.dataset_name}_{self.configuration_name}_fold{self.fold}"
-            
-            # 初始化wandb
-            wandb.init(
-                project=project_name,
-                name=run_name,
-                config={
-                    "dataset_name": self.plans_manager.dataset_name,
-                    "configuration": self.configuration_name,
-                    "fold": self.fold,
-                    "plans_name": self.plans_manager.plans_name,
-                    "patch_size": self.configuration_manager.patch_size,
-                    "batch_size": getattr(self, 'batch_size', 'not_set'),
-                    "initial_lr": self.initial_lr,
-                    "weight_decay": self.weight_decay,
-                    "num_epochs": self.num_epochs,
-                    "enable_deep_supervision": self.enable_deep_supervision,
-                    "oversample_foreground_percent": self.oversample_foreground_percent,
-                    "device": str(self.device),
-                    "is_ddp": self.is_ddp
-                }
-            )
-            
-            # 记录网络架构信息
-            if hasattr(self, 'network') and self.network is not None:
-                wandb.watch(self.network, log="all", log_freq=100)
-                
-                # 记录网络参数数量
-                total_params = sum(p.numel() for p in self.network.parameters())
-                trainable_params = sum(p.numel() for p in self.network.parameters() if p.requires_grad)
-                wandb.config.update({
-                    "total_parameters": total_params,
-                    "trainable_parameters": trainable_params
-                })
-
         ### placeholders
         self.dataloader_train = self.dataloader_val = None  # see on_train_start
 
         ### initializing stuff for remembering things and such
         self._best_ema = None
+
+        # wandb runtime flags
+        self._wandb_run = None
+        self._wandb_enabled = False
+        wandb_flag = os.environ.get('NNUNET_WANDB', os.environ.get('WANDB_ENABLE', '')).lower()
+        if wandb_flag in ('1', 'true', 'on', 'online', 'offline'):
+            self._wandb_enabled = True
 
         ### inference things
         self.inference_allowed_mirroring_axes = None  # this variable is set in
@@ -977,17 +968,34 @@ class nnUNetTrainer(object):
         self.plot_network_architecture()
 
         self._save_debug_information()
-        
-        # 记录训练开始信息到wandb
-        if WANDB_AVAILABLE:
+
+        # wandb init (minimal, optional)
+        if self._wandb_enabled and _wandb is not None and self.local_rank == 0:
             try:
-                wandb.log({
-                    "training_started": True,
-                    "output_folder": self.output_folder,
-                    "preprocessed_dataset_folder": self.preprocessed_dataset_folder
-                }, step=0)
+                wandb_mode_env = os.environ.get('NNUNET_WANDB', os.environ.get('WANDB_ENABLE', '')).lower()
+                mode_arg = 'offline' if wandb_mode_env == 'offline' else 'online'
+
+                project = os.environ.get('NNUNET_WANDB_PROJECT', 'nnUNet')
+                entity = os.environ.get('NNUNET_WANDB_ENTITY', None)
+                run_name = os.environ.get('NNUNET_WANDB_NAME', f"{self.plans_manager.dataset_name}-{self.configuration_name}-fold{self.fold}")
+
+                config_dict = {
+                    'dataset': self.plans_manager.dataset_name,
+                    'plans_name': self.plans_manager.plans_name,
+                    'configuration': self.configuration_name,
+                    'fold': self.fold,
+                    'initial_lr': self.initial_lr,
+                    'num_epochs': self.num_epochs,
+                    'weight_decay': self.weight_decay,
+                }
+
+                if _wandb.run is None:
+                    self._wandb_run = _wandb.init(project=project, name=run_name, entity=entity, config=config_dict, reinit=False, mode=mode_arg)
+                else:
+                    self._wandb_run = _wandb.run
             except Exception as e:
-                print(f"Warning: Failed to log training start to wandb: {e}")
+                self._wandb_enabled = False
+                self.print_to_log_file(f"W&B initialization failed; will not log to W&B. Reason: {e}")
 
         # print(f"batch size: {self.batch_size}")
         # print(f"oversample: {self.oversample_foreground_percent}")
@@ -1017,13 +1025,13 @@ class nnUNetTrainer(object):
 
         empty_cache(self.device)
         self.print_to_log_file("Training done.")
-        
-        # 关闭wandb
-        if WANDB_AVAILABLE:
+
+        # finish W&B
+        if self._wandb_enabled and _wandb is not None and self.local_rank == 0 and self._wandb_run is not None:
             try:
-                wandb.finish()
-            except Exception as e:
-                print(f"Warning: Failed to finish wandb: {e}")
+                _wandb.finish()
+            except Exception:
+                pass
 
     def on_train_epoch_start(self):
         self.network.train()
@@ -1201,24 +1209,33 @@ class nnUNetTrainer(object):
             self.save_checkpoint(join(self.output_folder, 'checkpoint_latest.pth'))
 
         # handle 'best' checkpointing. ema_fg_dice is computed by the logger and can be accessed like this
-        if self._best_ema is None or self.logger.my_fantastic_logging['ema_fg_dice'][-1] > self._best_ema:
-            self._best_ema = self.logger.my_fantastic_logging['ema_fg_dice'][-1]
-            self.print_to_log_file(f"Yayy! New best EMA pseudo Dice: {np.round(self._best_ema, decimals=4)}")
-            self.save_checkpoint(join(self.output_folder, 'checkpoint_best.pth'))
+        if self.local_rank == 0:
+            ema_here = self.logger.my_fantastic_logging['ema_fg_dice'][-1]
+            if self._best_ema is None or (ema_here is not None and ema_here > self._best_ema):
+                self._best_ema = ema_here
+                self.print_to_log_file(f"Yayy! New best EMA pseudo Dice: {np.round(self._best_ema, decimals=4)}")
+                self.save_checkpoint(join(self.output_folder, 'checkpoint_best.pth'))
 
         if self.local_rank == 0:
             self.logger.plot_progress_png(self.output_folder)
-            
-            # 记录额外的epoch统计信息到wandb
-            if WANDB_AVAILABLE:
-                try:
-                    epoch_time = self.logger.my_fantastic_logging['epoch_end_timestamps'][-1] - self.logger.my_fantastic_logging['epoch_start_timestamps'][-1]
-                    wandb.log({
-                        "epoch_time_seconds": epoch_time,
-                        "epoch": self.current_epoch
-                    }, step=self.current_epoch)
-                except Exception as e:
-                    print(f"Warning: Failed to log epoch stats to wandb: {e}")
+
+        # minimal W&B logging
+        if self._wandb_enabled and _wandb is not None and self.local_rank == 0 and self._wandb_run is not None:
+            try:
+                last_train = self.logger.my_fantastic_logging['train_losses'][-1]
+                last_val = self.logger.my_fantastic_logging['val_losses'][-1]
+                last_mean_dice = self.logger.my_fantastic_logging.get('mean_fg_dice', [None])[-1]
+                current_lr = self.optimizer.param_groups[0]['lr']
+                _wandb.log({
+                    'epoch': self.current_epoch,
+                    'train_loss': float(last_train),
+                    'val_loss': float(last_val),
+                    'mean_fg_dice': float(last_mean_dice) if last_mean_dice is not None else None,
+                    'lr': float(current_lr),
+                }, step=self.current_epoch)
+            except Exception as e:
+                # do not crash on logging errors
+                self.print_to_log_file(f"W&B logging failed (ignored): {e}")
 
         self.current_epoch += 1
 
@@ -1431,16 +1448,6 @@ class nnUNetTrainer(object):
             self.print_to_log_file("Validation complete", also_print_to_console=True)
             self.print_to_log_file("Mean Validation Dice: ", (metrics['foreground_mean']["Dice"]),
                                    also_print_to_console=True)
-            
-            # 记录验证指标到wandb
-            if WANDB_AVAILABLE:
-                try:
-                    wandb.log({
-                        "validation_mean_dice": metrics['foreground_mean']["Dice"],
-                        "validation_complete": True
-                    }, step=self.current_epoch)
-                except Exception as e:
-                    print(f"Warning: Failed to log validation metrics to wandb: {e}")
 
         self.set_deep_supervision_enabled(True)
         compute_gaussian.cache_clear()

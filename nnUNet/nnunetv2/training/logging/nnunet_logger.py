@@ -52,11 +52,10 @@ class nnUNetLogger(object):
             print(f'maybe some logging issue!? logging {key} and {value}')
             self.my_fantastic_logging[key][epoch] = value
 
-        # 同步到wandb
-        if WANDB_AVAILABLE:
+        # 同步到wandb（仅当 wandb 已正确初始化时）
+        if WANDB_AVAILABLE and getattr(wandb, 'run', None) is not None:
             try:
                 if key == 'dice_per_class_or_region':
-                    # 对于每个类别的dice，分别记录
                     for i, dice_value in enumerate(value):
                         wandb.log({f'dice_class_{i}': dice_value}, step=epoch)
                 else:

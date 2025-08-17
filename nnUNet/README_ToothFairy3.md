@@ -1,46 +1,46 @@
-# ToothFairy3 数据集处理指南
+# ToothFairy3 Dataset Processing Guide
 
-## 概述
+## Overview
 
-本指南将帮助你在 nnU-Net v2 框架中处理 ToothFairy3 数据集，包括安装、数据准备、预处理和训练等完整流程。
+This guide will help you process the ToothFairy3 dataset in the nnU-Net v2 framework, including installation, data preparation, preprocessing, and training in a complete workflow.
 
-## 1. 环境安装
+## 1. Environment Installation
 
-### 1.1 安装 nnU-Net v2
+### 1.1 Install nnU-Net v2
 
 ```bash
 cd nnUNet
 pip install -e .
 ```
 
-### 1.2 安装 wandb（可选，用于训练监控）
+### 1.2 Install wandb (Optional, for training monitoring)
 
 ```bash
 pip install wandb
 ```
 
-### 1.3 设置环境变量
+### 1.3 Set Environment Variables
 
 ```bash
-# 在 nnUNet 目录下设置环境变量
-export nnUNet_raw=$(pwd)/data/nnUNet_raw
-export nnUNet_preprocessed=$(pwd)/data/nnUNet_preprocessed
-export nnUNet_results=$(pwd)/data/nnUNet_results
+# Set environment variables in the nnUNet directory
+export nnUNet_raw=../data/nnUNet_raw
+export nnUNet_preprocessed=../data/nnUNet_preprocessed
+export nnUNet_results=../data/nnUNet_results
 ```
 
-## 2. 数据集准备
+## 2. Dataset Preparation
 
-### 2.1 下载数据集
+### 2.1 Download Dataset
 
-从以下链接下载数据集：
+Download the dataset from the following links:
 - [ToothFairy3.zip]
 - [Dataset532_TF532.zip](https://drive.google.com/file/d/1ezi-EmckBzzgSfoMPLZqdBoDdU93Mqad/view?usp=drive_link)
 
-### 2.2 解压和整理数据
+### 2.2 Extract and Organize Data
 
-1. 解压两个压缩包
-2. 将 `ToothFairy3` 的 `imagesTr` 子目录复制到 `Dataset532_TF532` 目录之下
-3. 确保最终目录结构如下：
+1. Extract both compressed files
+2. Copy the `imagesTr` subdirectory from `ToothFairy3` to the `Dataset532_TF532` directory
+3. Ensure the final directory structure is as follows:
 
 ```
 data/nnUNet_raw/Dataset532_TF532/
@@ -55,116 +55,116 @@ data/nnUNet_raw/Dataset532_TF532/
     ├── ...
 ```
 
-## 3. 数据预处理
+## 3. Data Preprocessing
 
-### 3.1 运行预处理命令
+### 3.1 Run Preprocessing Command
 
 ```bash
 nnUNetv2_plan_and_preprocess -d 532 -c 3d_fullres
 ```
 
-这个命令将：
-- 分析数据集特征
-- 生成实验计划
-- 执行数据预处理
-- 创建训练所需的文件
+This command will:
+- Analyze dataset characteristics
+- Generate experiment plans
+- Execute data preprocessing
+- Create files required for training
 
-### 3.2 预处理输出
+### 3.2 Preprocessing Output
 
-预处理完成后，你将在 `nnUNet_preprocessed` 目录下看到：
-- `Dataset532_TF532` 文件夹
-- 包含预处理后的图像和标签
-- 实验计划文件
+After preprocessing is complete, you will see the following in the `nnUNet_preprocessed` directory:
+- `Dataset532_TF532` folder
+- Contains preprocessed images and labels
+- Experiment plan files
 
-## 4. 训练配置
+## 4. Training Configuration
 
-### 4.1 使用训练脚本
+### 4.1 Using Training Script
 
-我们提供了一个训练脚本 `train.sh` 来简化训练过程：
+We provide an automatic hyperparameter search training script `train.sh`:
 
 ```bash
-# 给脚本添加执行权限
+# Add execution permissions to the script
 chmod +x train.sh
 
-# 运行训练脚本
+# Run the training script
 ./train.sh
 ```
 
-### 4.2 训练脚本说明
+### 4.2 Training Script Features
 
-`train.sh` 脚本内容：
+**Automatic Hyperparameter Search:**
+- Grid search for learning rate (LR) and weight decay (WD)
+- Each GPU is responsible for one fold, training different folds in parallel
+- All fold results for the same hyperparameter combination are stored in the same directory
 
-```bash
-CUDA_VISIBLE_DEVICES=0 nnUNetv2_train 532 3d_fullres 0 &
-CUDA_VISIBLE_DEVICES=1 nnUNetv2_train 532 3d_fullres 1 &
-CUDA_VISIBLE_DEVICES=2 nnUNetv2_train 532 3d_fullres 2 &
-CUDA_VISIBLE_DEVICES=3 nnUNetv2_train 532 3d_fullres 3 &
-CUDA_VISIBLE_DEVICES=4 nnUNetv2_train 532 3d_fullres 4 &
-wait
+**Directory Structure:**
+```
+nnUNet_results/
+├── hparam_lr0.01_wd3e-5/     # Hyperparameter combination 1
+│   ├── fold_0/
+│   ├── fold_1/
+│   └── ...
+├── hparam_lr0.005_wd1e-4/    # Hyperparameter combination 2
+│   ├── fold_0/
+│   ├── fold_1/
+│   └── ...
+└── ...
 ```
 
-**关键参数说明：**
-- `532`: 数据集ID (Dataset532_TF532)
-- `3d_fullres`: 配置名称 (3D全分辨率)
-- `0,1,2,3,4`: 5折交叉验证的折数
-- `CUDA_VISIBLE_DEVICES=X`: 指定使用的GPU设备
-- `&`: 后台运行
-- `wait`: 等待所有训练进程完成
+**Configuration Instructions:**
+- Edit the top of the script to modify: `DATASET`, `CONFIG`, `FOLDS`, `GPU_IDS`
+- Adjust `LR_LIST`, `WD_LIST` to define the search grid
+- Support environment variable overrides: `NNUNET_LR`, `NNUNET_WEIGHT_DECAY`, `NNUNET_EPOCHS`
 
-**训练策略：**
-- 同时训练5个模型（5折交叉验证）
-- 每个模型使用不同的GPU设备
-- 所有模型训练完成后自动结束
+## 5. Training Monitoring (Optional)
 
-## 5. 训练监控（可选）
+### 5.1 Install and Login to wandb
 
-### 5.1 安装和登录 wandb
-
-如果安装了 wandb，训练过程将自动同步到 Weights & Biases 平台：
+If wandb is installed, the training process will automatically sync to the Weights & Biases platform:
 
 ```bash
-# 安装 wandb
+# Install wandb
 pip install wandb
 
-# 登录到你的 wandb 账户
+# Login to your wandb account
 wandb login
 ```
 
-### 5.2 自动记录的指标
+### 5.2 Automatically Recorded Metrics
 
-训练过程中你将看到以下指标实时同步到 wandb 平台：
+During training, you will see the following metrics automatically synced to the wandb platform:
 
-**训练指标：**
-- `train_losses`: 训练损失
-- `val_losses`: 验证损失
-- `mean_fg_dice`: 平均前景 Dice 分数
-- `ema_fg_dice`: 指数移动平均 Dice 分数
-- `dice_per_class_or_region`: 每个类别/区域的 Dice 分数
-- `lrs`: 学习率
-- `epoch_time_seconds`: 每轮训练时间
+**Training Metrics:**
+- `train_losses`: Training losses
+- `val_losses`: Validation losses
+- `mean_fg_dice`: Mean foreground Dice score
+- `ema_fg_dice`: Exponential moving average Dice score
+- `dice_per_class_or_region`: Dice score for each class/region
+- `lrs`: Learning rates
+- `epoch_time_seconds`: Training time per epoch
 
-**配置信息：**
-- 数据集名称和配置
-- 网络架构参数
-- 训练超参数
-- 设备信息
-- 网络参数数量统计
+**Configuration Information:**
+- Dataset name and configuration
+- Network architecture parameters
+- Training hyperparameters
+- Device information
+- Network parameter count statistics
 
-**验证指标：**
-- 验证完成状态
-- 平均验证 Dice 分数
+**Validation Metrics:**
+- Validation completion status
+- Average validation Dice score
 
-### 5.3 环境变量设置（可选）
+### 5.3 Environment Variable Settings (Optional)
 
-你可以设置以下环境变量来自定义 wandb 行为：
+You can set the following environment variables to customize wandb behavior:
 
 ```bash
-export WANDB_PROJECT="your_project_name"  # 设置项目名称
-export WANDB_ENTITY="your_username"       # 设置用户名/团队名
-export WANDB_MODE="online"                # 设置模式（online/offline）
+export WANDB_PROJECT="your_project_name"  # Set project name
+export WANDB_ENTITY="your_username"       # Set username/team name
+export WANDB_MODE="online"                # Set mode (online/offline)
 ```
 
 
 ---
 
-**注意**: 本指南基于 nnU-Net v2 框架，确保使用最新版本以获得最佳性能和功能支持。
+**Note**: This guide is based on the nnU-Net v2 framework. Ensure you use the latest version for optimal performance and feature support.

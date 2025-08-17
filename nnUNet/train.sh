@@ -1,6 +1,78 @@
-CUDA_VISIBLE_DEVICES=0 nnUNetv2_train 532 3d_fullres 0 &
-CUDA_VISIBLE_DEVICES=1 nnUNetv2_train 532 3d_fullres 1 &
-CUDA_VISIBLE_DEVICES=2 nnUNetv2_train 532 3d_fullres 2 &
-CUDA_VISIBLE_DEVICES=3 nnUNetv2_train 532 3d_fullres 3 &
-CUDA_VISIBLE_DEVICES=4 nnUNetv2_train 532 3d_fullres 4 &
-wait
+#!/usr/bin/env bash
+
+# One GPU per fold: each GPU runs LR/WD grid search for its fold sequentially; different folds run in parallel
+# Editable sections: paths, dataset & config, GPU/FOLD mapping, hyperparameters to search
+
+# Paths (modify as needed)
+export nnUNet_raw=../data/nnUNet_raw
+export nnUNet_preprocessed=../data/nnUNet_preprocessed
+BASE_RESULTS=../data/nnUNet_results
+
+# Dataset & config (modify as needed)
+DATASET=532
+CONFIG=3d_fullres
+# Specify one-to-one mapping between folds and GPUs (lengths must match)
+FOLDS=(0 1 2 3 4)
+GPU_IDS=(0 1 2 3 4)
+
+# W&B (optional)
+export NNUNET_WANDB=online
+export NNUNET_WANDB_PROJECT=nnUNet
+# export NNUNET_WANDB_ENTITY=your_entity
+
+# Grid: learning rate and weight decay (edit as needed)
+LR_LIST=(0.01 0.005 0.002)
+WD_LIST=(3e-5 1e-4 3e-4)
+
+# Additional training controls (optional)
+export NNUNET_EPOCHS=1000
+export NNUNET_SAVE_EVERY=50
+
+# Check that the number of folds matches the number of GPUs
+if [ ${#FOLDS[@]} -ne ${#GPU_IDS[@]} ]; then
+  echo "Error: FOLDS(${#FOLDS[@]}) and GPU_IDS(${#GPU_IDS[@]}) length mismatch."
+  exit 1
+fi
+
+# Cleanup handler (Ctrl+C/TERM)
+pids=()
+cleanup() {
+  echo "Stopping all per-fold workers..."
+  for pid in "${pids[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "-""$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    fi
+  done
+  # For force-kill: uncomment the following lines
+  # sleep 3
+  # for pid in "${pids[@]}"; do kill -KILL "-""$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; done
+}
+trap cleanup INT TERM
+
+# Start one background worker per fold: sequentially run all LR×WD combos on the assigned GPU
+for idx in "${!FOLDS[@]}"; do
+  fold=${FOLDS[$idx]}
+  gpu=${GPU_IDS[$idx]}
+
+  (
+    for lr in "${LR_LIST[@]}"; do
+      for wd in "${WD_LIST[@]}"; do
+        # Use hyperparameter (lr+wd) subfolders for organizing per-fold results
+        subdir="hparam_lr${lr}_wd${wd}"
+        export nnUNet_results="${BASE_RESULTS}/${subdir}"
+        export NNUNET_LR="$lr"
+        export NNUNET_WEIGHT_DECAY="$wd"
+        # Use clear W&B run names, avoiding random directories
+        export NNUNET_WANDB_NAME="D${DATASET}_${CONFIG}_f${fold}_lr${lr}_wd${wd}"
+        echo "[GPU ${gpu}] fold=${fold} lr=${lr} wd=${wd} results=${nnUNet_results}"
+        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} || exit 1
+      done
+    done
+  ) &
+  pids+=($!)
+  sleep 1
+done
+
+# Wait for all workers to finish
+wait "${pids[@]}"
+echo "All folds finished."
