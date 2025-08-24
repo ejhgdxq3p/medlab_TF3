@@ -21,11 +21,14 @@ export NNUNET_WANDB_PROJECT=nnUNet
 # export NNUNET_WANDB_ENTITY=your_entity
 
 # Grid: learning rate and weight decay (edit as needed)
-LR_LIST=(0.01 0.005 0.002)
-WD_LIST=(3e-5 1e-4 3e-4)
+LR_LIST=0.0003
+WD_LIST=5e-5
+
+# Trainer (use AdamW)
+TRAINER=nnUNetTrainerAdam
 
 # Additional training controls (optional)
-export NNUNET_EPOCHS=1000
+export NNUNET_EPOCHS=500
 export NNUNET_SAVE_EVERY=50
 
 # Check that the number of folds matches the number of GPUs
@@ -65,7 +68,7 @@ for idx in "${!FOLDS[@]}"; do
         # Use clear W&B run names, avoiding random directories
         export NNUNET_WANDB_NAME="D${DATASET}_${CONFIG}_f${fold}_lr${lr}_wd${wd}"
         echo "[GPU ${gpu}] fold=${fold} lr=${lr} wd=${wd} results=${nnUNet_results}"
-        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} || exit 1
+        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} -p nnUNetPlans_060_patch128 -tr ${TRAINER} || exit 1
       done
     done
   ) &
