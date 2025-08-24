@@ -29,8 +29,11 @@ WD_LIST=(3e-5 1e-4 3e-4)
 LR_LIST=0.0003
 WD_LIST=5e-5
 
+# Trainer (use AdamW)
+TRAINER=nnUNetTrainerAdam
+
 # Additional training controls (optional)
-export NNUNET_EPOCHS=1000
+export NNUNET_EPOCHS=500
 export NNUNET_SAVE_EVERY=50
 
 # Check that the number of folds matches the number of GPUs
@@ -70,7 +73,7 @@ for idx in "${!FOLDS[@]}"; do
         # Use clear W&B run names, avoiding random directories
         export NNUNET_WANDB_NAME="D${DATASET}_${CONFIG}_f${fold}_lr${lr}_wd${wd}"
         echo "[GPU ${gpu}] fold=${fold} lr=${lr} wd=${wd} results=${nnUNet_results}"
-        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} --c || exit 1
+        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} -p nnUNetPlans_060_patch128 -tr ${TRAINER} --c || exit 1
       done
     done
   ) &

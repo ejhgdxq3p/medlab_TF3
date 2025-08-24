@@ -60,7 +60,7 @@ data/nnUNet_raw/Dataset532_TF532/
 ### 3.1 Run Preprocessing Command
 
 ```bash
-nnUNetv2_plan_and_preprocess -d 532 -c 3d_fullres
+python -m nnunetv2.experiment_planning.plan_and_preprocess_entrypoints   -d 532   -overwrite_target_spacing 0.6 0.6 0.6   -overwrite_plans_name nnUNetPlans_060_patch128   -c 3d_fullres
 ```
 
 This command will:
