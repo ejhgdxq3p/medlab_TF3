@@ -6,7 +6,7 @@
 # Paths (modify as needed)
 export nnUNet_raw=../data/nnUNet_raw
 export nnUNet_preprocessed=../data/nnUNet_preprocessed
-BASE_RESULTS=../data/nnUNet_results
+BASE_RESULTS=nnUNet_results
 
 # Dataset & config (modify as needed)
 DATASET=532
@@ -19,10 +19,15 @@ GPU_IDS=(0 1 2 3 4)
 export NNUNET_WANDB=online
 export NNUNET_WANDB_PROJECT=nnUNet
 # export NNUNET_WANDB_ENTITY=your_entity
+export WANDB_MODE="online"                # Set mode (online/offline)
+export WANDB_RESUME="allow"
 
 # Grid: learning rate and weight decay (edit as needed)
-LR_LIST=(0.01 0.005 0.002)
+LR_LIST=(0.01 0.005 0.001)
 WD_LIST=(3e-5 1e-4 3e-4)
+
+LR_LIST=0.0003
+WD_LIST=5e-5
 
 # Additional training controls (optional)
 export NNUNET_EPOCHS=1000
@@ -55,17 +60,17 @@ for idx in "${!FOLDS[@]}"; do
   gpu=${GPU_IDS[$idx]}
 
   (
-    for lr in "${LR_LIST[@]}"; do
-      for wd in "${WD_LIST[@]}"; do
+    for wd in "${WD_LIST[@]}"; do
+      for lr in "${LR_LIST[@]}"; do
         # Use hyperparameter (lr+wd) subfolders for organizing per-fold results
-        subdir="hparam_lr${lr}_wd${wd}"
+        subdir="${NNUNET_WANDB_PROJECT}_hparam_lr${lr}_wd${wd}"
         export nnUNet_results="${BASE_RESULTS}/${subdir}"
         export NNUNET_LR="$lr"
         export NNUNET_WEIGHT_DECAY="$wd"
         # Use clear W&B run names, avoiding random directories
         export NNUNET_WANDB_NAME="D${DATASET}_${CONFIG}_f${fold}_lr${lr}_wd${wd}"
         echo "[GPU ${gpu}] fold=${fold} lr=${lr} wd=${wd} results=${nnUNet_results}"
-        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} || exit 1
+        CUDA_VISIBLE_DEVICES=${gpu} nnUNetv2_train ${DATASET} ${CONFIG} ${fold} --c || exit 1
       done
     done
   ) &
